@@ -1,0 +1,45 @@
+"use strict";
+const assert=require("node:assert/strict");
+const w=require("../src/workflow-core.js");
+const t={id:"public-documents",version:1,documentType:"publication",department:"*",stages:[
+{id:"program",reviewerGroups:["program"],dueDays:2},
+{id:"communications",reviewerGroups:["communications"],dueDays:3},
+{id:"executive",reviewerGroups:["executive"],dueDays:2}]};
+const times=["2026-12-01T14:00:00.000Z","2026-12-02T14:00:00.000Z","2026-12-03T14:00:00.000Z","2026-12-04T14:00:00.000Z","2026-12-05T14:00:00.000Z","2026-12-06T14:00:00.000Z","2026-12-07T14:00:00.000Z"];
+const actor=(id,group)=>({id,groups:[group]});
+const request=(r,type,a,at,extra={})=>w.transition(r,t,{tenantId:"agency-A",type,actor:a,at,expectedSequence:r.events.length,...extra});
+const alice=actor("alice","author");
+let r=w.createReview({template:t,tenantId:"agency-A",documentId:"pub-001",submitterId:"alice",documentType:"publication",department:"communications",documentDigest:"sha-001",at:times[0]});
+assert.equal(r.status,"in_review");
+assert.equal(r.dueAt,"2026-12-03T14:00:00.000Z");
+assert.equal(w.selectTemplate([t],{documentType:"publication",department:"finance"}).id,t.id);
+assert.throws(()=>w.selectTemplate([t,t],{documentType:"publication",department:"finance"}),/exactly one/);
+assert.throws(()=>w.validateTemplate({...t,stages:[t.stages[0],t.stages[0]]}),/Duplicate stage/);
+assert.throws(()=>request(r,"approve",alice,times[1]),/not permitted/);
+assert.throws(()=>request(r,"approve",actor("x","other"),times[1]),/not permitted/);
+assert.throws(()=>w.transition(r,t,{tenantId:"agency-B",type:"approve",actor:actor("bob","program"),at:times[1],expectedSequence:1}),/Tenant mismatch/);
+assert.throws(()=>w.transition(r,t,{tenantId:"agency-A",type:"approve",actor:actor("bob","program"),at:times[1],expectedSequence:0}),/Stale/);
+const original=JSON.stringify(r);
+let r2=request(r,"approve",actor("bob","program"),times[1]);
+assert.equal(JSON.stringify(r),original,"Prior snapshot must remain unchanged");
+assert.equal(r2.stageIndex,1);
+assert.equal(r2.dueAt,"2026-12-05T14:00:00.000Z");
+assert.throws(()=>request(r2,"approve",actor("bob","program"),times[2]),/not permitted/);
+const r3=request(r2,"request_changes",actor("cara","communications"),times[2],{comment:"Fix chart"});
+assert.equal(r3.status,"changes_requested");
+assert.throws(()=>request(r3,"resubmit",alice,times[3],{documentDigest:"sha-001"}),/different digest/);
+let r4=request(r3,"resubmit",alice,times[3],{documentDigest:"sha-002"});
+assert.equal(r4.revision,2);
+assert.equal(r4.stageIndex,0);
+r4=request(r4,"comment",alice,times[4],{comment:"Revised chart"});
+let r5=request(r4,"approve",actor("bob","program"),times[4]);
+r5=request(r5,"approve",actor("cara","communications"),times[5]);
+r5=request(r5,"approve",actor("ed","executive"),times[6]);
+assert.equal(r5.status,"approved");
+assert.equal(r5.events.length,8);
+assert.throws(()=>request(r5,"comment",alice,times[6],{comment:"late"}),/Not permitted/);
+const cancelled=request(r,"cancel",alice,times[1]);
+assert.equal(cancelled.status,"cancelled");
+assert.throws(()=>request(cancelled,"resubmit",alice,times[2],{documentDigest:"new"}),/not permitted/);
+assert.deepEqual(w.summary([r,r2,r3,r5,cancelled],"2026-12-06T14:00:00.000Z"),{total:5,inReview:2,changesRequested:1,approved:1,cancelled:1,overdue:2});
+console.log("Workflow core offline tests passed.");
